@@ -41,8 +41,8 @@ const QC_POOL = QC_TEAMS.filter(function(t) { return t.qcPool; });
 const QC_SLOTS = [
   { label: '9:00–10:00',  h: 9,  m: 0  },
   { label: '10:30–11:30', h: 10, m: 30 },
-  { label: '1:00–2:00',   h: 13, m: 0  },
-  { label: '3:00–4:00',   h: 15, m: 0  }
+  { label: '2:00–3:00',   h: 14, m: 0  },   // Round 149 — aligned to QC report/complaint grid (was 1:00/13:00)
+  { label: '3:30–4:30',   h: 15, m: 30 }    // Round 149 — aligned to QC report/complaint grid (was 3:00/15:00)
 ];
 
 const SUBCON_TEAMS = ['Atik (A)', 'Atik (B)', 'Atik (C)', 'Mohiuddin', 'Danny'];
