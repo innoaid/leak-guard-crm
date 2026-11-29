@@ -24,10 +24,18 @@
 //   opsEditCompletion · opsMarkCheck · qcCalCheck
 // ================================================================
 
+// qcPool = eligible for auto-assigned WIP check-visits (opsConfirmSave).
+//   Team A: complaint checking + site-inspection appointments only — NO WIP checks (qcPool:false).
+//   Team B: QC + complaint (blue  = Google colorId 7 / Peacock).
+//   Team C: QC + complaint (green = Google colorId 10 / Basil).
+// color = Google Calendar colorId applied to that team's QC check events. Overflow stays 11 (red).
 const QC_TEAMS = [
-  { name: 'QC Team A', calId: 'fac7acef517820bbc6d98f92a58dfce3a67f88882b6f80a704f0a6ac5c317a1f@group.calendar.google.com' },
-  { name: 'QC Team B', calId: '25df23d5f659f8ba3598a6f94acd118366e77ba203f6681a4a21ac7348451fae@group.calendar.google.com' }
+  { name: 'QC Team A', calId: 'fac7acef517820bbc6d98f92a58dfce3a67f88882b6f80a704f0a6ac5c317a1f@group.calendar.google.com', color: '7',  qcPool: false },
+  { name: 'QC Team B', calId: '25df23d5f659f8ba3598a6f94acd118366e77ba203f6681a4a21ac7348451fae@group.calendar.google.com', color: '7',  qcPool: true  },
+  { name: 'QC Team C', calId: '3e36ddf284e3ac1f3b53e09fc7e69a4befbe255524e222b73e338dd243e045aa@group.calendar.google.com', color: '10', qcPool: true  }
 ];
+// Teams the auto-scheduler may assign WIP check-visits to.
+const QC_POOL = QC_TEAMS.filter(function(t) { return t.qcPool; });
 
 // 4 one-hour check slots/day (local MYT; end = start + 1h).
 const QC_SLOTS = [
@@ -149,7 +157,7 @@ function _qcCreateCheck(calId, dateStr, slotIdx, info) {
     summary: title, description: desc,
     start: { dateTime: _mytLocal(dateStr, s.h, s.m),     timeZone: 'Asia/Kuala_Lumpur' },
     end:   { dateTime: _mytLocal(dateStr, s.h + 1, s.m), timeZone: 'Asia/Kuala_Lumpur' },
-    colorId: overflow ? '11' : '7',
+    colorId: overflow ? '11' : (info.color || '7'),
     extendedProperties: { private: { lgqc: '1', phone: String(info.phone), day: String(info.dayN) } }
   };
   const r = _qc('create', calId, { event: event });
@@ -210,7 +218,7 @@ function handleOpsConfirmQueue(body) {
   return jsonResponse({
     status: 'ok', jobs: jobs,
     subconTeams: SUBCON_TEAMS, destStatuses: OPS_DEST_STATUSES,
-    qcTeams: QC_TEAMS.map(function(t) { return t.name; }), slots: QC_SLOTS.map(function(s) { return s.label; })
+    qcTeams: QC_POOL.map(function(t) { return t.name; }), slots: QC_SLOTS.map(function(s) { return s.label; })
   });
 }
 
@@ -253,10 +261,11 @@ function handleOpsConfirmSave(body) {
   const days = _opsWorkingDays(installDate, expectedDays);
 
   // Busy snapshot per team (one list call each), then eligibility.
+  // Only QC_POOL teams (B, C) take auto-assigned WIP checks; Team A is complaint/site-inspection only.
   const teamBusy = {};
-  QC_TEAMS.forEach(function(t) { teamBusy[t.name] = _qcBusy(t.calId, days[0], days[days.length - 1]); });
+  QC_POOL.forEach(function(t) { teamBusy[t.name] = _qcBusy(t.calId, days[0], days[days.length - 1]); });
   const eligible = []; const fullReport = {};
-  QC_TEAMS.forEach(function(t) {
+  QC_POOL.forEach(function(t) {
     let ok = true; const fullDays = [];
     days.forEach(function(ds) { if (_qcFreeSlots(teamBusy[t.name], ds).length === 0) { ok = false; fullDays.push(ds); } });
     if (!ok) fullReport[t.name] = fullDays;
@@ -272,7 +281,7 @@ function handleOpsConfirmSave(body) {
   days.forEach(function(ds, idx) {
     const free = _qcFreeSlots(busyC, ds);
     const slotIdx = free[Math.floor(Math.random() * free.length)];
-    const r = _qcCreateCheck(chosen.calId, ds, slotIdx, { name: name, phone: phone, subcon: subcon, address: address, dayN: idx + 1, total: days.length, kind: 'WIP' });
+    const r = _qcCreateCheck(chosen.calId, ds, slotIdx, { name: name, phone: phone, subcon: subcon, address: address, dayN: idx + 1, total: days.length, kind: 'WIP', color: chosen.color });
     created.push({ date: ds, slot: QC_SLOTS[slotIdx].label, ok: !r.error });
   });
 
@@ -377,7 +386,7 @@ function handleOpsEditCompletion(body) {
       const free = _qcFreeSlots(busyExt, ds);
       const overflow = free.length === 0;
       const slotIdx = overflow ? 0 : free[Math.floor(Math.random() * free.length)];
-      _qcCreateCheck(team.calId, ds, slotIdx, { name: name, phone: phone, subcon: subcon, address: address, dayN: i + 1, total: newN, kind: 'WIP', overflow: overflow });
+      _qcCreateCheck(team.calId, ds, slotIdx, { name: name, phone: phone, subcon: subcon, address: address, dayN: i + 1, total: newN, kind: 'WIP', overflow: overflow, color: team.color });
       added.push({ date: ds, slot: QC_SLOTS[slotIdx].label, overflow: overflow });
       if (overflow) overflowDays.push(ds);
     }
