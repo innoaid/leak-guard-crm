@@ -69,17 +69,42 @@ function _sendOpsTelegram(chatId, text) {
   } catch (e) { return { ok: false, error: String(e) }; }
 }
 
+// Split text into <=max-char pieces on line boundaries (Telegram caps a message
+// at 4096 chars; we stay under with a margin). A single over-long line is hard-split.
+function _tgChunks(text, max) {
+  max = max || 3900;
+  const lines = String(text || '').split('\n');
+  const chunks = []; let cur = '';
+  lines.forEach(function(ln) {
+    if (ln.length > max) {
+      if (cur) { chunks.push(cur); cur = ''; }
+      for (let i = 0; i < ln.length; i += max) chunks.push(ln.slice(i, i + max));
+      return;
+    }
+    const next = cur ? (cur + '\n' + ln) : ln;
+    if (next.length > max) { chunks.push(cur); cur = ln; } else { cur = next; }
+  });
+  if (cur) chunks.push(cur);
+  return chunks.length ? chunks : [''];
+}
+
 // Broadcast a plain-text message to all active subscribers (optionally one role).
+// Long messages are sent as several parts (Telegram's 4096-char cap).
 function _broadcastOpsTelegram(text, role) {
   const ids = _opsTgChatIds_(role);
   if (!ids.length) return { sent: 0, reason: 'no active subscribers' + (role ? ' for role ' + role : '') };
+  const chunks = _tgChunks(text);
   let sent = 0; const errors = [];
   ids.forEach(function(id) {
-    const r = _sendOpsTelegram(id, text);
-    if (r.ok) sent++; else errors.push(id + ': ' + r.error);
-    Utilities.sleep(300);
+    let okAll = true;
+    for (let c = 0; c < chunks.length; c++) {
+      const r = _sendOpsTelegram(id, chunks[c]);
+      if (!r.ok) { okAll = false; errors.push(id + ' [part ' + (c + 1) + '/' + chunks.length + ']: ' + r.error); }
+      Utilities.sleep(350);
+    }
+    if (okAll) sent++;
   });
-  return { sent: sent, total: ids.length, errors: errors };
+  return { sent: sent, total: ids.length, parts: chunks.length, errors: errors };
 }
 
 // ---- #1 Phase-scan digest → Telegram (reuses the existing scan) ----
