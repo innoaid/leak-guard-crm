@@ -77,6 +77,7 @@ function doPost(e) {
       case 'opsMarkResponded':   return handleOpsMarkResponded(body);  // ops P2 — defect: coordinator responded (ops.gs)
       case 'opsMarkRepaired':    return handleOpsMarkRepaired(body);   // ops P2 — defect: mark repaired / close (ops.gs)
       case 'opsAlertStaff':      return handleOpsAlertStaff(body);     // ops P2 — defect: Telegram staff about overdue SLA (ops.gs)
+      case 'tgAdvise':           return handleTgAdvise(body);          // #2 — WA job-group advisor → Telegram (advice only; telegram_ops.gs)
       case 'setGroupLink':       return handleSetGroupLink(body);      // ops P2 — manual set site WA group link (ops.gs)
       case 'jtpList':            return handleJtpList(body);           // Job Track Pro P1 — fulfillment job list (ops.gs)
       case 'jtpJob':             return handleJtpJob(body);            // Job Track Pro P1 — one job detail + capture/seed tasks (ops.gs)
