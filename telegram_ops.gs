@@ -1,0 +1,142 @@
+// ================================================================
+// Ops → Telegram ("Team Ops Bot")  — Round 150
+// ----------------------------------------------------------------
+// Pushes the daily phase-scan (and, later, other ops alerts) to the ops
+// Telegram bot. ADDITIVE — reuses _adminScanViolations + _buildAdminScanMessage
+// + _mytDateStr + LIVE_SHEET_ID from kanban_code.gs. Nothing existing modified.
+//
+// Subscribers live in a Google Sheet tab ("Telegram Subscribers") — NOT hard-
+// coded — so staff can be added/removed any time (and self-registration can
+// append rows later). The bot TOKEN stays in Script Properties (a secret).
+//
+// SETUP (one-time, from the Apps Script editor — pick each in the function
+// dropdown and press Run):
+//   1) Project Settings → Script Properties → add
+//        TELEGRAM_OPS_BOT_TOKEN = <BotFather token for the Team Ops Bot>
+//   2) setupTelegramSubscribersSheet()  → creates the "Telegram Subscribers" tab.
+//        Then add a row per staff:  Chat ID | Name | Role | Active
+//        (Active = Y. Each person must /start the bot once; id from @userinfobot.)
+//   3) testOpsTelegram()                → sends every active subscriber a hello.
+//   4) testAdminScanTelegram()          → sends the live phase-scan now.
+//   5) setupOpsScanTelegramTrigger()    → daily 9 AM MYT push.
+// ================================================================
+
+const TG_SUBS_SHEET = 'Telegram Subscribers';
+
+function _opsTgToken_() {
+  return String(PropertiesService.getScriptProperties().getProperty('TELEGRAM_OPS_BOT_TOKEN') || '').trim();
+}
+
+// Active subscribers from the "Telegram Subscribers" tab.
+// Columns: A Chat ID | B Name | C Role | D Active   (Active truthy = Y/yes/true/1/✓)
+// role (optional): keep only subscribers whose Role matches (case-insensitive);
+// omit/blank = everyone active. (Role is for later per-alert routing, e.g. only
+// the warranty crew gets leaking-back.)
+function _opsTgSubscribers_(role) {
+  const ss = SpreadsheetApp.openById(LIVE_SHEET_ID);
+  const sh = ss.getSheetByName(TG_SUBS_SHEET);
+  if (!sh) return [];
+  const data = sh.getDataRange().getValues();
+  const want = String(role || '').trim().toLowerCase();
+  const out = [];
+  for (let i = 1; i < data.length; i++) {
+    const id = String(data[i][0] == null ? '' : data[i][0]).replace(/[^0-9-]/g, '');
+    if (!id) continue;
+    const active = String(data[i][3] == null ? '' : data[i][3]).trim().toLowerCase();
+    if (!(active === 'y' || active === 'yes' || active === 'true' || active === '1' || active === '✓')) continue;
+    const r = String(data[i][2] || '').trim().toLowerCase();
+    if (want && r !== want) continue;
+    out.push({ chatId: id, name: String(data[i][1] || '').trim(), role: r });
+  }
+  return out;
+}
+function _opsTgChatIds_(role) { return _opsTgSubscribers_(role).map(function(s) { return s.chatId; }); }
+
+// WhatsApp *bold* / _italic_ markers → plain text (reliable on Telegram, no parse errors).
+function _tgPlain(s) { return String(s || '').replace(/\*/g, '').replace(/_/g, ''); }
+
+function _sendOpsTelegram(chatId, text) {
+  const token = _opsTgToken_();
+  if (!token) return { ok: false, error: 'TELEGRAM_OPS_BOT_TOKEN not set' };
+  try {
+    const resp = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+      method: 'post', contentType: 'application/json',
+      payload: JSON.stringify({ chat_id: String(chatId), text: text, disable_web_page_preview: true }),
+      muteHttpExceptions: true
+    });
+    const j = JSON.parse(resp.getContentText() || '{}');
+    return { ok: !!j.ok, error: j.ok ? null : (j.description || 'send failed') };
+  } catch (e) { return { ok: false, error: String(e) }; }
+}
+
+// Broadcast a plain-text message to all active subscribers (optionally one role).
+function _broadcastOpsTelegram(text, role) {
+  const ids = _opsTgChatIds_(role);
+  if (!ids.length) return { sent: 0, reason: 'no active subscribers' + (role ? ' for role ' + role : '') };
+  let sent = 0; const errors = [];
+  ids.forEach(function(id) {
+    const r = _sendOpsTelegram(id, text);
+    if (r.ok) sent++; else errors.push(id + ': ' + r.error);
+    Utilities.sleep(300);
+  });
+  return { sent: sent, total: ids.length, errors: errors };
+}
+
+// ---- #1 Phase-scan digest → Telegram (reuses the existing scan) ----
+function sendAdminScanTelegram() {
+  const msg = _buildAdminScanMessage(_adminScanViolations());
+  if (!msg) return { sent: 0, reason: 'all phases clean' };
+  return _broadcastOpsTelegram(_tgPlain(msg));
+}
+
+// Trigger target — installed every 30 min; self-gates to 9 AM MYT, once/day.
+function sendOpsScanTelegramDaily() {
+  const mytHour = new Date(Date.now() + 8 * 60 * 60 * 1000).getUTCHours();
+  if (mytHour !== 9) return;
+  const props = PropertiesService.getScriptProperties();
+  const today = _mytDateStr();
+  if (props.getProperty('lastOpsScanTgDate') === today) return;
+  const r = sendAdminScanTelegram();
+  props.setProperty('lastOpsScanTgDate', today);
+  Logger.log('sendOpsScanTelegramDaily: ' + JSON.stringify(r));
+}
+
+// ---- One-time setup helpers (run from the editor) ----
+function setupTelegramSubscribersSheet() {
+  const ss = SpreadsheetApp.openById(LIVE_SHEET_ID);
+  let sh = ss.getSheetByName(TG_SUBS_SHEET);
+  if (sh) { Logger.log('setupTelegramSubscribersSheet: tab already exists'); return { ok: true, created: false }; }
+  sh = ss.insertSheet(TG_SUBS_SHEET);
+  sh.getRange(1, 1, 1, 4).setValues([['Chat ID', 'Name', 'Role', 'Active']]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+  sh.getRange('A:A').setNumberFormat('@');  // keep long chat ids as text, not 6.3E9
+  Logger.log('setupTelegramSubscribersSheet: created "' + TG_SUBS_SHEET + '". Add rows: Chat ID | Name | Role | Active(Y)');
+  return { ok: true, created: true };
+}
+
+function testOpsTelegram() {
+  const out = _broadcastOpsTelegram('✅ Team Ops Bot connected — test from the CRM (' + _mytDateStr() + ').');
+  Logger.log('testOpsTelegram: ' + JSON.stringify(out));
+  return out;
+}
+
+function testAdminScanTelegram() {
+  const msg = _buildAdminScanMessage(_adminScanViolations());
+  const text = msg ? _tgPlain(msg) : ('Phase scan test — all phases clean right now (' + _mytDateStr() + ').');
+  const out = _broadcastOpsTelegram(text);
+  Logger.log('testAdminScanTelegram: ' + JSON.stringify(out));
+  return out;
+}
+
+function setupOpsScanTelegramTrigger() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'sendOpsScanTelegramDaily') {
+      Logger.log('setupOpsScanTelegramTrigger: already installed');
+      return { ok: true, created: false };
+    }
+  }
+  ScriptApp.newTrigger('sendOpsScanTelegramDaily').timeBased().everyMinutes(30).create();
+  Logger.log('setupOpsScanTelegramTrigger: installed (every 30 min, self-gated to 9 AM MYT)');
+  return { ok: true, created: true };
+}
