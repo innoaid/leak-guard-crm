@@ -207,6 +207,15 @@ function _tgClassifyIntent(text) {
   return null;
 }
 
+// Only capture job groups whose name starts with QT or SV (incl. SVJB).
+// Covers "QT-1126-048", "SV-1126-148", "SVJB-1126-003". Edit the prefixes here.
+const TG_GROUP_PREFIXES = ['QT', 'SV'];
+function _tgGroupInScope(name) {
+  const g = String(name || '').trim().toUpperCase();
+  for (let i = 0; i < TG_GROUP_PREFIXES.length; i++) { if (g.indexOf(TG_GROUP_PREFIXES[i]) === 0) return true; }
+  return false;
+}
+
 function handleTgAdvise(body) {
   const phone = _normMyPhone(body.phone || '');
   const text = String(body.text || '').trim();
@@ -220,6 +229,11 @@ function handleTgAdvise(body) {
   if (!row) return jsonResponse({ status: 'ok', advised: false, reason: 'lead not found' });
   const h = getHeaders(sheet);
   const get = function(n) { return h.colByName[n] ? String(sheet.getRange(row, h.colByName[n]).getValue() || '').trim() : ''; };
+  // QT/SV group filter — use the forwarded group name, else the lead's stored Group Name (AE).
+  const groupName = group || get('Group Name (AE)');
+  if (!_tgGroupInScope(groupName)) {
+    return jsonResponse({ status: 'ok', advised: false, reason: 'group not QT/SV: ' + groupName });
+  }
   const status = get('Status');
   const tagList = get('Tags').toLowerCase().split(',').map(function(s) { return s.trim(); });
   const isRepairTag = tagList.indexOf('repair') >= 0;
@@ -230,7 +244,7 @@ function handleTgAdvise(body) {
   const name = get('Name');
   const link = get('Group Invite Link (AJ)');
   const lines = [
-    intent.icon + ' ADVICE — ' + (group || name || phone),
+    intent.icon + ' ADVICE — ' + (groupName || name || phone),
     (name ? name + ' · ' : '') + 'phase: ' + (status || '?'),
     '',
     '💬 "' + text.slice(0, 200) + '"',
