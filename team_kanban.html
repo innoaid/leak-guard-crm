@@ -1398,7 +1398,7 @@ function renderCard(lead) {
             ? '<button class="cd-setappt" data-phone="' + escapeHtml(phone) + '" onclick="event.stopPropagation();setApptFromCard(this);" title="Set site visit appointment for this lead">📅 Set</button>'
             : '') +
           '<button class="cd-pause' + (tags.includes('fu_paused') ? ' paused' : '') + '" data-phone="' + escapeHtml(phone) + '" onclick="event.stopPropagation();togglePauseFu(this);" title="' + (tags.includes('fu_paused') ? 'Resume bot (group + FU)' : 'Pause bot (silent in group + no FU)') + '">' + (tags.includes('fu_paused') ? '▶ Bot' : '⏸ Bot') + '</button>' +
-          (['Pending Balance','Completed','Job Complete','Receipt Sent'].includes(status)
+          (['Job In Progress','Pending Balance','Completed','Job Complete','Receipt Sent'].includes(status)
             ? '<button class="cd-repair' + (tags.includes('repair') ? ' tagged' : '') + '" data-phone="' + escapeHtml(phone) + '" onclick="event.stopPropagation();toggleRepairTag(this);" title="' + (tags.includes('repair') ? 'Remove repair tag' : 'Tag as needing repair callback') + '">🔧 ' + (tags.includes('repair') ? 'Repair ✓' : 'Repair') + '</button>'
             : '') +
           (['Pending Balance','Completed','Job Complete','Receipt Sent'].includes(status)
