@@ -159,26 +159,57 @@ function handleGroupScanIngest(body) {
   });
 }
 
+// How many unanswered items to detail in the Telegram digest; the rest are
+// summarised as a count (full list always lands in the Group Scans tab).
+const GRP_DIGEST_CAP = 25;
+
+// Human "waited" string from a message time to now: "47m", "5h", "5h12m".
+function _grpWaited_(at) {
+  if (!at) return '';
+  const d = new Date(at); if (isNaN(d.getTime())) return '';
+  let m = Math.round((Date.now() - d.getTime()) / 60000);
+  if (m < 0) m = 0;
+  if (m < 60) return m + 'm';
+  const h = Math.floor(m / 60), r = m % 60;
+  return r ? (h + 'h' + r + 'm') : (h + 'h');
+}
+
 function _buildGroupScanDigest(items, source, scanId) {
-  const sorted = items.slice().sort(function(a, b) { return (b.unanswered ? 1 : 0) - (a.unanswered ? 1 : 0); });
-  const nUn = items.filter(function(e) { return e.unanswered; }).length;
+  const un  = items.filter(function(e) { return e.unanswered; });
+  const ans = items.filter(function(e) { return !e.unanswered; });
+  // Longest-waiting first (oldest customer message on top); unknown time last.
+  un.sort(function(a, b) {
+    const ta = a.at ? new Date(a.at).getTime() : Infinity;
+    const tb = b.at ? new Date(b.at).getTime() : Infinity;
+    return ta - tb;
+  });
+  const oldest = un.length ? _grpWaited_(un[0].at) : '';
   const head = [
-    '🔎 WA group scan — ' + (source === 'manual' ? 'manual' : 'daily') + ' (' + _mytDateStr() + ')',
-    items.length + ' group(s) · ' + nUn + ' awaiting reply',
+    '🔎 WA group scan · ' + (source === 'manual' ? 'manual' : 'daily') + ' · ' + _mytDateStr(),
+    items.length + ' group(s) · ' + un.length + ' awaiting reply' + (oldest ? ' · oldest ' + oldest : ''),
     ''
   ];
-  const blocks = sorted.map(function(e) {
-    const icon = e.unanswered ? '⚠' : '•';
-    const ln = [icon + ' ' + (e.group || e.name || e.phone || '(group)') +
-      (e.name ? ' · ' + e.name : '') + ' (' + (e.status || '?') + ')'];
+  const blocks = un.slice(0, GRP_DIGEST_CAP).map(function(e) {
+    const w = _grpWaited_(e.at);
+    const ln = ['⚠ ' + (e.group || e.name || e.phone || '(group)') +
+      ' (' + (e.status || '?') + ')' + (w ? ' · ' + w + ' waiting' : '')];
     if (e.summary) ln.push('   ' + e.summary);
-    ln.push('   ' + (e.unanswered ? '⏳ NOT answered yet' : '✅ team replied') + (e.at ? ' · ' + _grpTimeMyt_(e.at) : ''));
-    if (e.phone) ln.push('   📞 ' + e.phone);
-    if (e.link)  ln.push('   🔗 ' + e.link);
+    const tail = [];
+    if (e.phone) tail.push('📞' + e.phone);
+    if (e.link)  tail.push('🔗' + e.link);
+    if (tail.length) ln.push('   ' + tail.join('  '));
     return ln.join('\n');
   });
-  return head.concat(blocks).join('\n') +
-    '\n\n(Advice only — review each group and act manually. scan ' + scanId + ')';
+  const parts = head.concat(blocks);
+  if (un.length > GRP_DIGEST_CAP) {
+    parts.push('', '…and ' + (un.length - GRP_DIGEST_CAP) + ' more awaiting reply — full list in the Group Scans tab.');
+  }
+  if (ans.length) {
+    parts.push('', '✅ Replied (' + ans.length + '): ' +
+      ans.map(function(e) { return e.group || e.name || e.phone; }).filter(String).join(', '));
+  }
+  parts.push('', '(Advice only — review the group and act. scan ' + scanId + ')');
+  return parts.join('\n');
 }
 
 // Return the most-recent scan's items (for the manual-scan panel to render).
