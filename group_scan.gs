@@ -207,6 +207,8 @@ function handleGroupScanIngest(body) {
   try { _grpScansSheet_().getRange(_grpScansSheet_().getLastRow() + 1, 1, rows.length, 11).setValues(rows); }
   catch (err) { Logger.log('groupScanIngest store error: ' + err); }
 
+  _grpTouch_();   // record that a scan arrived (powers the no-scan watchdog)
+
   // Telegram digest — grouped by phase.
   const tg = _broadcastOpsTelegram(_buildGroupScanDigest(enriched, source, scanId));
   return jsonResponse({
@@ -316,6 +318,38 @@ function handleGroupScanLatest(body) {
     });
   }
   return jsonResponse({ status: 'ok', scanId: lastId, ingestedAt: ingestedAt, count: items.length, items: items });
+}
+
+// ---- No-scan watchdog: alert once/day if a whole day passes with NO scan ----
+// (so a silently-stopped Chathero schedule can't go unnoticed). Schedule-agnostic:
+// it only fires when ~a full day has gone by with zero ingests, so it won't
+// false-alarm whatever time of day Chathero actually runs the scan.
+function _grpTouch_() {
+  try { PropertiesService.getScriptProperties().setProperty('lastGroupScanIso', new Date().toISOString()); } catch (e) {}
+}
+function groupScanWatchdog() {
+  const nowUtc = new Date();
+  const mytHour = new Date(nowUtc.getTime() + 8 * 3600 * 1000).getUTCHours();
+  if (mytHour !== 23) return;                                        // act in the 23:xx MYT window
+  const props = PropertiesService.getScriptProperties();
+  const today = _mytDateStr();
+  if (props.getProperty('lastGrpWatchdogDate') === today) return;    // once per day
+  props.setProperty('lastGrpWatchdogDate', today);
+  const lastIso = props.getProperty('lastGroupScanIso');
+  const ageH = lastIso ? (nowUtc.getTime() - new Date(lastIso).getTime()) / 3600000 : 9999;
+  if (ageH >= 20) {
+    _broadcastOpsTelegram('⚠ No WA group scan arrived today (' + today + '). Last scan ' +
+      (lastIso ? Math.round(ageH) + 'h ago' : 'never') + '. Check Chathero\'s schedule.');
+  }
+}
+function setupGroupScanWatchdogTrigger() {
+  const trs = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < trs.length; i++) {
+    if (trs[i].getHandlerFunction() === 'groupScanWatchdog') { Logger.log('watchdog already installed'); return { ok: true, created: false }; }
+  }
+  ScriptApp.newTrigger('groupScanWatchdog').timeBased().everyMinutes(30).create();
+  Logger.log('groupScanWatchdog installed (every 30 min, self-gated to 23:xx MYT, once/day)');
+  return { ok: true, created: true };
 }
 
 // ---- One-time setup + test (run from the editor) ----
