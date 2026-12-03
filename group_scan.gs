@@ -57,6 +57,27 @@ function _grpLast8_(p) {
   return s.slice(-8);
 }
 
+// All job-codes (SV-/QT-/SVJB-MMYY-NNN) in a group name, normalised + deduped.
+// "QT-1226-008 kelly gan" → ["QT-1226-008"]. Combined/re-quoted groups carry
+// several, e.g. "QT-1226-002/1126-155" → ["QT-1226-002","QT-1126-155"] (a bare
+// MMYY-NNN inherits the group's leading prefix). The job-code is the reliable
+// correlation key — Chathero's "phone" is the last sender (often staff).
+function _grpCodes_(name) {
+  const s = String(name || '').toUpperCase();
+  const pm = s.match(/(SVJB|SVC|SV|QTC|QT)/);
+  const lead = pm ? pm[1] : '';
+  const out = [], seen = {};
+  const re = /(?:(SVJB|SVC|SV|QTC|QT)[-\s]?)?(\d{4})[-\s]?(\d{2,3})\b/g;
+  let m;
+  while ((m = re.exec(s))) {
+    const pre = m[1] || lead;
+    if (!pre) continue;
+    const code = pre + '-' + m[2] + '-' + m[3];
+    if (!seen[code]) { seen[code] = 1; out.push(code); }
+  }
+  return out;
+}
+
 // Build a phone(last8) → {name,status,group,link} map from the leads sheet ONCE
 // (so a 50-item batch doesn't re-scan 6k rows 50 times).
 function _grpScanLeadIndex_() {
@@ -71,19 +92,23 @@ function _grpScanLeadIndex_() {
     group:  col('Group Name (AE)'),
     link:   col('Group Invite Link (AJ)')
   };
-  const idx = {};
+  const byPhone = {}, byCode = {};
   for (let r = 1; r < vals.length; r++) {
-    const k = ci.phone >= 0 ? _grpLast8_(vals[r][ci.phone]) : '';
-    if (!k || (k in idx)) continue;
-    idx[k] = {
+    const rec = {
       row:    r + 1,
+      phone:  ci.phone  >= 0 ? String(vals[r][ci.phone]  || '').trim() : '',
       name:   ci.name   >= 0 ? String(vals[r][ci.name]   || '').trim() : '',
       status: ci.status >= 0 ? String(vals[r][ci.status] || '').trim() : '',
       group:  ci.group  >= 0 ? String(vals[r][ci.group]  || '').trim() : '',
       link:   ci.link   >= 0 ? String(vals[r][ci.link]   || '').trim() : ''
     };
+    const pk = _grpLast8_(rec.phone);
+    if (pk && !(pk in byPhone)) byPhone[pk] = rec;   // first row wins
+    _grpCodes_(rec.group).forEach(function(ck) {     // index under every job-code
+      if (!(ck in byCode)) byCode[ck] = rec;
+    });
   }
-  return { idx: idx, sheet: sheet,
+  return { byPhone: byPhone, byCode: byCode, sheet: sheet,
     colGroup: ci.group >= 0 ? ci.group + 1 : -1,
     colLink:  ci.link  >= 0 ? ci.link  + 1 : -1 };
 }
@@ -130,7 +155,6 @@ function handleGroupScanIngest(body) {
   if (!items.length) return jsonResponse({ status: 'ok', ingested: 0, reason: 'no items' });
 
   const li = _grpScanLeadIndex_();
-  const idx = li.idx;
   const nowMyt = Utilities.formatDate(new Date(), 'Asia/Kuala_Lumpur', 'yyyy-MM-dd HH:mm');
 
   const rows = [];
@@ -138,9 +162,18 @@ function handleGroupScanIngest(body) {
   const writes = [];   // #2 — backfill BLANK Group Name / Invite Link only (ref data; never phase/tags)
   items.forEach(function(it) {
     const phone = String(it.phone || '').trim();
-    const ld = idx[_grpLast8_(phone)] || null;
     const rawGroup = String(it.group || '').trim();
     const rawUrl = String(it.groupUrl || it.group_url || it.url || '').trim();
+    // Correlate by the group's job-code FIRST (reliable). Only if the group
+    // name has NO code do we fall back to the sender's phone — because that
+    // phone is often staff, not the customer, and would mis-tag the phase.
+    const ld = (function() {
+      const cks = _grpCodes_(rawGroup);
+      for (var i = 0; i < cks.length; i++) { if (li.byCode[cks[i]]) return li.byCode[cks[i]]; }
+      if (cks.length) return null;        // group has code(s) but none is a card → not in CRM
+      const pk = _grpLast8_(phone);       // only phone-match when there's no code at all
+      return (pk && li.byPhone[pk]) || null;
+    })();
     // Capture the WA group URL / name into the CRM sheet when we have a card and
     // that cell is BLANK. Reference data only — never touches status/tags/phase.
     if (ld && GROUP_SCAN_WRITE_REF) {
@@ -149,7 +182,7 @@ function handleGroupScanIngest(body) {
     }
     const e = {
       group: rawGroup || (ld && ld.group) || '',
-      phone: phone,
+      phone: (ld && ld.phone) || phone,
       name: ld ? ld.name : '',
       status: ld ? ld.status : '(not in CRM)',
       summary: String(it.summary || '').trim(),
