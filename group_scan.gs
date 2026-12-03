@@ -26,6 +26,7 @@
 //   { action:'groupScanIngest', secret:'ABC', token:'<GROUP_SCAN_TOKEN>',
 //     source:'daily'|'manual', scanId?:'<their id>',
 //     items:[ { group:'QT-1126-048', phone:'60xxxxxxxxx',
+//               groupUrl:'https://chat.whatsapp.com/XXXX',  // optional — stored into the sheet if that lead has none
 //               summary:'Customer accepted quote, asked payment details',
 //               unanswered:true, timestamp:'2026-12-02T06:42:00Z' }, ... ] }
 //
@@ -38,6 +39,11 @@
 // ================================================================
 
 const GROUP_SCANS_SHEET = 'Group Scans';
+
+// #2 — backfill BLANK Group Name (AE) / Group Invite Link (AJ) cells from the
+// scan payload (reference data only; this NEVER changes status/tags/phase).
+// Set to false to make the scan purely read-only again.
+const GROUP_SCAN_WRITE_REF = true;
 
 function _grpScanToken_() {
   return String(PropertiesService.getScriptProperties().getProperty('GROUP_SCAN_TOKEN') || '').trim();
@@ -70,13 +76,16 @@ function _grpScanLeadIndex_() {
     const k = ci.phone >= 0 ? _grpLast8_(vals[r][ci.phone]) : '';
     if (!k || (k in idx)) continue;
     idx[k] = {
+      row:    r + 1,
       name:   ci.name   >= 0 ? String(vals[r][ci.name]   || '').trim() : '',
       status: ci.status >= 0 ? String(vals[r][ci.status] || '').trim() : '',
       group:  ci.group  >= 0 ? String(vals[r][ci.group]  || '').trim() : '',
       link:   ci.link   >= 0 ? String(vals[r][ci.link]   || '').trim() : ''
     };
   }
-  return idx;
+  return { idx: idx, sheet: sheet,
+    colGroup: ci.group >= 0 ? ci.group + 1 : -1,
+    colLink:  ci.link  >= 0 ? ci.link  + 1 : -1 };
 }
 
 function _grpScansSheet_() {
@@ -120,24 +129,33 @@ function handleGroupScanIngest(body) {
   const scanId = String(body.scanId || '').trim() || (source + '-' + _mytDateStr() + '-' + Date.now());
   if (!items.length) return jsonResponse({ status: 'ok', ingested: 0, reason: 'no items' });
 
-  const idx = _grpScanLeadIndex_();
+  const li = _grpScanLeadIndex_();
+  const idx = li.idx;
   const nowMyt = Utilities.formatDate(new Date(), 'Asia/Kuala_Lumpur', 'yyyy-MM-dd HH:mm');
 
   const rows = [];
   const enriched = [];
+  const writes = [];   // #2 — backfill BLANK Group Name / Invite Link only (ref data; never phase/tags)
   items.forEach(function(it) {
     const phone = String(it.phone || '').trim();
     const ld = idx[_grpLast8_(phone)] || null;
-    const group = String(it.group || (ld && ld.group) || '').trim();
+    const rawGroup = String(it.group || '').trim();
+    const rawUrl = String(it.groupUrl || it.group_url || it.url || '').trim();
+    // Capture the WA group URL / name into the CRM sheet when we have a card and
+    // that cell is BLANK. Reference data only — never touches status/tags/phase.
+    if (ld && GROUP_SCAN_WRITE_REF) {
+      if (rawUrl   && li.colLink  > 0 && !ld.link)  { writes.push([ld.row, li.colLink,  rawUrl]);   ld.link  = rawUrl; }
+      if (rawGroup && li.colGroup > 0 && !ld.group) { writes.push([ld.row, li.colGroup, rawGroup]); ld.group = rawGroup; }
+    }
     const e = {
-      group: group,
+      group: rawGroup || (ld && ld.group) || '',
       phone: phone,
       name: ld ? ld.name : '',
       status: ld ? ld.status : '(not in CRM)',
       summary: String(it.summary || '').trim(),
       unanswered: _truthy_(it.unanswered),
       at: String(it.timestamp || '').trim(),
-      link: ld ? ld.link : '',
+      link: (ld && ld.link) || rawUrl || '',
       known: !!ld
     };
     enriched.push(e);
@@ -145,16 +163,24 @@ function handleGroupScanIngest(body) {
       e.status, e.summary, e.unanswered ? 'YES' : '', _grpTimeMyt_(e.at), e.link]);
   });
 
+  // #2 — apply the reference-column backfills (one cell each; blank-fill only).
+  let refStored = 0;
+  writes.forEach(function(w) {
+    try { li.sheet.getRange(w[0], w[1]).setValue(w[2]); refStored++; }
+    catch (err) { Logger.log('groupScan backfill error r' + w[0] + 'c' + w[1] + ': ' + err); }
+  });
+
   // Store history (powers the manual-scan panel + dedup).
   try { _grpScansSheet_().getRange(_grpScansSheet_().getLastRow() + 1, 1, rows.length, 11).setValues(rows); }
   catch (err) { Logger.log('groupScanIngest store error: ' + err); }
 
-  // Telegram digest — unanswered first.
+  // Telegram digest — grouped by phase.
   const tg = _broadcastOpsTelegram(_buildGroupScanDigest(enriched, source, scanId));
   return jsonResponse({
     status: 'ok', ingested: enriched.length, scanId: scanId,
     unanswered: enriched.filter(function(e) { return e.unanswered; }).length,
     matched: enriched.filter(function(e) { return e.known; }).length,
+    refStored: refStored,
     sent: tg.sent, errors: tg.errors
   });
 }
@@ -174,35 +200,59 @@ function _grpWaited_(at) {
   return r ? (h + 'h' + r + 'm') : (h + 'h');
 }
 
+// Pipeline order for the per-phase sections in the digest.
+const GRP_PHASE_ORDER = [
+  'New Lead', 'Pending Site Visit', 'Site Visit Confirmed', 'Pending QT',
+  'Quotation Sent', 'Pending I.Date', 'I.Date Confirmed', 'Pending Downpayment',
+  'Job In Progress', 'Pending Balance', 'Job Complete', 'Receipt Sent', 'Completed'
+];
+function _grpPhaseRank_(label) {
+  if (label === '(not in CRM)') return 999;
+  const i = GRP_PHASE_ORDER.indexOf(label);
+  return i < 0 ? 900 : i;   // unknown phases after known, before not-in-CRM
+}
+
 function _buildGroupScanDigest(items, source, scanId) {
   const un  = items.filter(function(e) { return e.unanswered; });
   const ans = items.filter(function(e) { return !e.unanswered; });
-  // Longest-waiting first (oldest customer message on top); unknown time last.
-  un.sort(function(a, b) {
-    const ta = a.at ? new Date(a.at).getTime() : Infinity;
-    const tb = b.at ? new Date(b.at).getTime() : Infinity;
-    return ta - tb;
-  });
-  const oldest = un.length ? _grpWaited_(un[0].at) : '';
-  const head = [
+  const byTime = function(a, b) {
+    return (a.at ? new Date(a.at).getTime() : Infinity) - (b.at ? new Date(b.at).getTime() : Infinity);
+  };
+  const oldestItem = un.slice().sort(byTime)[0];
+  const oldest = oldestItem ? _grpWaited_(oldestItem.at) : '';
+  const parts = [
     '🔎 WA group scan · ' + (source === 'manual' ? 'manual' : 'daily') + ' · ' + _mytDateStr(),
-    items.length + ' group(s) · ' + un.length + ' awaiting reply' + (oldest ? ' · oldest ' + oldest : ''),
-    ''
+    items.length + ' group(s) · ' + un.length + ' awaiting reply' + (oldest ? ' · oldest ' + oldest : '')
   ];
-  const blocks = un.slice(0, GRP_DIGEST_CAP).map(function(e) {
-    const w = _grpWaited_(e.at);
-    const ln = ['⚠ ' + (e.group || e.name || e.phone || '(group)') +
-      ' (' + (e.status || '?') + ')' + (w ? ' · ' + w + ' waiting' : '')];
-    if (e.summary) ln.push('   ' + e.summary);
-    const tail = [];
-    if (e.phone) tail.push('📞' + e.phone);
-    if (e.link)  tail.push('🔗' + e.link);
-    if (tail.length) ln.push('   ' + tail.join('  '));
-    return ln.join('\n');
+  // Bucket unanswered by phase; order sections by pipeline rank.
+  const buckets = {};
+  un.forEach(function(e) {
+    const label = e.known ? (e.status || 'Other') : '(not in CRM)';
+    (buckets[label] = buckets[label] || []).push(e);
   });
-  const parts = head.concat(blocks);
-  if (un.length > GRP_DIGEST_CAP) {
-    parts.push('', '…and ' + (un.length - GRP_DIGEST_CAP) + ' more awaiting reply — full list in the Group Scans tab.');
+  const labels = Object.keys(buckets).sort(function(a, b) {
+    const d = _grpPhaseRank_(a) - _grpPhaseRank_(b);
+    return d !== 0 ? d : (a < b ? -1 : a > b ? 1 : 0);
+  });
+  let shown = 0, capped = false;
+  labels.forEach(function(label) {
+    if (capped) return;
+    const list = buckets[label].slice().sort(byTime);
+    parts.push('', '━ ' + label + ' (' + list.length + ') ━');
+    for (let k = 0; k < list.length; k++) {
+      if (shown >= GRP_DIGEST_CAP) { capped = true; break; }
+      const e = list[k], w = _grpWaited_(e.at);
+      parts.push('⚠ ' + (e.group || e.name || e.phone || '(group)') + (w ? ' · ' + w : ''));
+      if (e.summary) parts.push('   ' + e.summary);
+      const tail = [];
+      if (e.phone) tail.push('📞' + e.phone);
+      if (e.link)  tail.push('🔗' + e.link);
+      if (tail.length) parts.push('   ' + tail.join('  '));
+      shown++;
+    }
+  });
+  if (capped) {
+    parts.push('', '…and ' + (un.length - shown) + ' more awaiting reply — full list in the Group Scans tab.');
   }
   if (ans.length) {
     parts.push('', '✅ Replied (' + ans.length + '): ' +
