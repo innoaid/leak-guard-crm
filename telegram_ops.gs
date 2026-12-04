@@ -69,20 +69,29 @@ function _sendOpsTelegram(chatId, text) {
   } catch (e) { return { ok: false, error: String(e) }; }
 }
 
-// Split text into <=max-char pieces on line boundaries (Telegram caps a message
-// at 4096 chars; we stay under with a margin). A single over-long line is hard-split.
+// Split text into <=max-char pieces (Telegram caps a message at 4096 chars; we
+// stay under with a margin). Splits on BLOCK boundaries, not raw lines: a block
+// is a column-0 line plus any following indented (leading-whitespace) lines, so
+// a header is never torn from its own detail lines (e.g. a scan item's summary
+// and phone/link stay with its "⚠ group" header). A single over-long block is
+// hard-split as a last resort.
 function _tgChunks(text, max) {
   max = max || 3900;
   const lines = String(text || '').split('\n');
-  const chunks = []; let cur = '';
+  const blocks = [];
   lines.forEach(function(ln) {
-    if (ln.length > max) {
+    if (blocks.length && /^\s/.test(ln)) { blocks[blocks.length - 1] += '\n' + ln; }
+    else { blocks.push(ln); }
+  });
+  const chunks = []; let cur = '';
+  blocks.forEach(function(bl) {
+    if (bl.length > max) {
       if (cur) { chunks.push(cur); cur = ''; }
-      for (let i = 0; i < ln.length; i += max) chunks.push(ln.slice(i, i + max));
+      for (let i = 0; i < bl.length; i += max) chunks.push(bl.slice(i, i + max));
       return;
     }
-    const next = cur ? (cur + '\n' + ln) : ln;
-    if (next.length > max) { chunks.push(cur); cur = ln; } else { cur = next; }
+    const next = cur ? (cur + '\n' + bl) : bl;
+    if (next.length > max) { chunks.push(cur); cur = bl; } else { cur = next; }
   });
   if (cur) chunks.push(cur);
   return chunks.length ? chunks : [''];
