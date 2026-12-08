@@ -97,7 +97,8 @@ function _grpScanLeadIndex_() {
     name:   col('Name'),
     status: col('Status'),
     group:  col('Group Name (AE)'),
-    link:   col('Group Invite Link (AJ)')
+    link:   col('Group Invite Link (AJ)'),
+    tags:   col('Tags')
   };
   const byPhone = {}, byCode = {};
   for (let r = 1; r < vals.length; r++) {
@@ -107,7 +108,8 @@ function _grpScanLeadIndex_() {
       name:   ci.name   >= 0 ? String(vals[r][ci.name]   || '').trim() : '',
       status: ci.status >= 0 ? String(vals[r][ci.status] || '').trim() : '',
       group:  ci.group  >= 0 ? String(vals[r][ci.group]  || '').trim() : '',
-      link:   ci.link   >= 0 ? String(vals[r][ci.link]   || '').trim() : ''
+      link:   ci.link   >= 0 ? String(vals[r][ci.link]   || '').trim() : '',
+      tags:   ci.tags   >= 0 ? String(vals[r][ci.tags]   || '').trim() : ''
     };
     const pk = _grpLast8_(rec.phone);
     if (pk && !(pk in byPhone)) byPhone[pk] = rec;   // first row wins
@@ -146,6 +148,27 @@ function _grpTimeMyt_(ts) {
 function _truthy_(v) {
   const s = String(v == null ? '' : v).trim().toLowerCase();
   return v === true || s === 'true' || s === 'y' || s === 'yes' || s === '1' || s === '✓';
+}
+
+// Does this group's summary signal a REPAIR CALLBACK (a leak that came back)?
+//  (a) explicit recurrence / leak-back language → at ANY phase, or
+//  (b) any leak/water mention on a POST-INSTALL card (job already done).
+// The caller also checks the card isn't already tagged 'repair' before flagging.
+const _GRP_REPAIR_POST = { 'Pending Balance': 1, 'Job Complete': 1, 'Completed': 1, 'Receipt Sent': 1 };
+function _grpRepairSignal_(summary, status) {
+  const s = String(summary || '').toLowerCase();
+  if (!s) return false;
+  const RECUR = ['leak back', 'leaking back', 'leak again', 'leaking again', 'leaks again',
+    'come back', 'comes back', 'coming back', 'still leak', 'still wet', 'still damp',
+    'below the membrane', 'below membrane', 'water go below', 'water goes below',
+    'water going below', 'water seep', 'recur', 'leak return', 'leak recurr',
+    'bocor balik', 'bocor lagi', 'bocor semula'];
+  for (var i = 0; i < RECUR.length; i++) { if (s.indexOf(RECUR[i]) >= 0) return true; }
+  if (_GRP_REPAIR_POST[status]) {
+    const LEAK = ['leak', 'bocor', 'water', 'membrane', 'seep', 'damp', ' wet'];
+    for (var j = 0; j < LEAK.length; j++) { if (s.indexOf(LEAK[j]) >= 0) return true; }
+  }
+  return false;
 }
 
 // ---- The ingest endpoint ----
@@ -196,16 +219,26 @@ function handleGroupScanIngest(body) {
       const gname = rawGroup || ld.group || '';
       if (gname && !needSeen[gname]) { needSeen[gname] = 1; needUrl.push(gname); }
     }
+    const summary = String(it.summary || '').trim();
+    const taggedRepair = !!(ld && String(ld.tags || '').toLowerCase().indexOf('repair') >= 0);
+    // Prefer an explicit repair/leak-recurrence signal from ChatHero if they send
+    // one (future-proof: issueType/repair field), else detect from the summary text.
+    const chRepair = _truthy_(it.repair) || _truthy_(it.leakBack) ||
+      /repair|recurr|leak\s*back/i.test(String(it.issueType || it.issue || it.type || ''));
     const e = {
       group: rawGroup || (ld && ld.group) || '',
       phone: (ld && ld.phone) || phone,
       name: ld ? ld.name : '',
       status: ld ? ld.status : '(not in CRM)',
-      summary: String(it.summary || '').trim(),
+      summary: summary,
       unanswered: _truthy_(it.unanswered),
       at: String(it.timestamp || '').trim(),
       link: (ld && ld.link) || rawUrl || '',
-      known: !!ld
+      known: !!ld,
+      // Repair callback = a leak-back signal on a KNOWN card that is NOT already
+      // tagged 'repair'. Surfaced even when staff already replied, so the job
+      // actually gets tagged in the CRM (advice only — we never auto-tag).
+      repair: !!(ld && !taggedRepair && (chRepair || _grpRepairSignal_(summary, ld.status)))
     };
     enriched.push(e);
     rows.push([scanId, nowMyt, source, e.group, "'" + phone, e.name,
@@ -271,6 +304,7 @@ function _buildGroupScanMessages(items, source, scanId) {
   const byTime = function(a, b) {
     return (a.at ? new Date(a.at).getTime() : Infinity) - (b.at ? new Date(b.at).getTime() : Infinity);
   };
+  const rep = items.filter(function(e) { return e.repair; });
   const oldestItem = un.slice().sort(byTime)[0];
   const oldest = oldestItem ? _grpWaited_(oldestItem.at) : '';
   const messages = [];
@@ -278,8 +312,27 @@ function _buildGroupScanMessages(items, source, scanId) {
   // Lead message — scan context + totals.
   messages.push(
     '🔎 WA group scan · ' + (source === 'manual' ? 'manual' : 'daily') + ' · ' + _mytDateStr() + '\n' +
-    items.length + ' group(s) · ' + un.length + ' awaiting reply' + (oldest ? ' · oldest ' + oldest : '')
+    items.length + ' group(s) · ' + un.length + ' awaiting reply' +
+    (rep.length ? ' · ' + rep.length + ' repair callback' + (rep.length > 1 ? 's' : '') : '') +
+    (oldest ? ' · oldest ' + oldest : '')
   );
+
+  // Repair-callback section FIRST (highest priority): leak-back signals on cards
+  // not yet tagged 'repair'. Shown regardless of replied/unanswered so the job
+  // actually gets tagged in the CRM. Advice only — staff tag it manually.
+  if (rep.length) {
+    const rblocks = rep.map(function(e) {
+      const ln = ['⚠ ' + (e.group || e.name || e.phone || '(group)') + (e.status ? ' · ' + e.status : '')];
+      if (e.summary) ln.push('   ' + e.summary);
+      const tail = [];
+      if (e.phone) tail.push('📞' + e.phone);
+      if (e.link)  tail.push('🔗' + e.link);
+      if (tail.length) ln.push('   ' + tail.join('  '));
+      return ln.join('\n');
+    });
+    messages.push('🔧 Repair callback? — tag the card as Repair (' + rep.length + ')\n\n' +
+      rblocks.join('\n\n'));
+  }
 
   // Bucket unanswered by phase; order sections by pipeline rank.
   const buckets = {};
