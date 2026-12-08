@@ -116,6 +116,32 @@ function _broadcastOpsTelegram(text, role) {
   return { sent: sent, total: ids.length, parts: chunks.length, errors: errors };
 }
 
+// Broadcast a LIST of messages as SEPARATE Telegram messages (one bubble each) to
+// all active subscribers. Used by the group-scan digest to send one message per
+// phase. Each message is still chunked if it somehow exceeds the cap.
+function _broadcastOpsTelegramEach(messages, role) {
+  const ids = _opsTgChatIds_(role);
+  if (!ids.length) return { sent: 0, reason: 'no active subscribers' + (role ? ' for role ' + role : '') };
+  const msgs = (Array.isArray(messages) ? messages : [messages])
+    .map(function(m) { return String(m == null ? '' : m); })
+    .filter(function(m) { return m.trim(); });
+  let okUsers = 0, partCount = 0; const errors = [];
+  ids.forEach(function(id) {
+    let okAll = true;
+    for (let i = 0; i < msgs.length; i++) {
+      const chunks = _tgChunks(msgs[i]);
+      for (let c = 0; c < chunks.length; c++) {
+        const r = _sendOpsTelegram(id, chunks[c]);
+        partCount++;
+        if (!r.ok) { okAll = false; errors.push(id + ' [msg ' + (i + 1) + '/' + msgs.length + ' part ' + (c + 1) + ']: ' + r.error); }
+        Utilities.sleep(350);
+      }
+    }
+    if (okAll) okUsers++;
+  });
+  return { sent: okUsers, total: ids.length, messages: msgs.length, parts: partCount, errors: errors };
+}
+
 // ---- #1 Phase-scan digest → Telegram (reuses the existing scan) ----
 function sendAdminScanTelegram() {
   const msg = _buildAdminScanMessage(_adminScanViolations());

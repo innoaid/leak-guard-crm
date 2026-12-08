@@ -226,7 +226,7 @@ function handleGroupScanIngest(body) {
   _grpTouch_();   // record that a scan arrived (powers the no-scan watchdog)
 
   // Telegram digest — grouped by phase.
-  const tg = _broadcastOpsTelegram(_buildGroupScanDigest(enriched, source, scanId));
+  const tg = _broadcastOpsTelegramEach(_buildGroupScanMessages(enriched, source, scanId));
   return jsonResponse({
     status: 'ok', ingested: enriched.length, scanId: scanId,
     unanswered: enriched.filter(function(e) { return e.unanswered; }).length,
@@ -237,9 +237,6 @@ function handleGroupScanIngest(body) {
   });
 }
 
-// How many unanswered items to detail in the Telegram digest; the rest are
-// summarised as a count (full list always lands in the Group Scans tab).
-const GRP_DIGEST_CAP = 25;
 
 // Human "waited" string from a message time to now: "47m", "5h", "5h12m".
 function _grpWaited_(at) {
@@ -264,7 +261,11 @@ function _grpPhaseRank_(label) {
   return i < 0 ? 900 : i;   // unknown phases after known, before not-in-CRM
 }
 
-function _buildGroupScanDigest(items, source, scanId) {
+// Build the digest as an ARRAY of Telegram messages: a short lead line, then
+// ONE message per phase (groups separated by a blank line), then a replied +
+// footer message. One message per phase keeps each bubble self-contained and
+// never splits a phase across the 4096-char cap.
+function _buildGroupScanMessages(items, source, scanId) {
   const un  = items.filter(function(e) { return e.unanswered; });
   const ans = items.filter(function(e) { return !e.unanswered; });
   const byTime = function(a, b) {
@@ -272,10 +273,14 @@ function _buildGroupScanDigest(items, source, scanId) {
   };
   const oldestItem = un.slice().sort(byTime)[0];
   const oldest = oldestItem ? _grpWaited_(oldestItem.at) : '';
-  const parts = [
-    '🔎 WA group scan · ' + (source === 'manual' ? 'manual' : 'daily') + ' · ' + _mytDateStr(),
+  const messages = [];
+
+  // Lead message — scan context + totals.
+  messages.push(
+    '🔎 WA group scan · ' + (source === 'manual' ? 'manual' : 'daily') + ' · ' + _mytDateStr() + '\n' +
     items.length + ' group(s) · ' + un.length + ' awaiting reply' + (oldest ? ' · oldest ' + oldest : '')
-  ];
+  );
+
   // Bucket unanswered by phase; order sections by pipeline rank.
   const buckets = {};
   un.forEach(function(e) {
@@ -286,32 +291,34 @@ function _buildGroupScanDigest(items, source, scanId) {
     const d = _grpPhaseRank_(a) - _grpPhaseRank_(b);
     return d !== 0 ? d : (a < b ? -1 : a > b ? 1 : 0);
   });
-  let shown = 0, capped = false;
+
+  // One message per phase; groups separated by a blank line for readability.
   labels.forEach(function(label) {
-    if (capped) return;
     const list = buckets[label].slice().sort(byTime);
-    parts.push('', '━ ' + label + ' (' + list.length + ') ━');
-    for (let k = 0; k < list.length; k++) {
-      if (shown >= GRP_DIGEST_CAP) { capped = true; break; }
-      const e = list[k], w = _grpWaited_(e.at);
-      parts.push('⚠ ' + (e.group || e.name || e.phone || '(group)') + (w ? ' · ' + w : ''));
-      if (e.summary) parts.push('   ' + e.summary);
+    const blocks = list.map(function(e) {
+      const w = _grpWaited_(e.at);
+      const ln = ['⚠ ' + (e.group || e.name || e.phone || '(group)') + (w ? ' · ' + w : '')];
+      if (e.summary) ln.push('   ' + e.summary);
       const tail = [];
       if (e.phone) tail.push('📞' + e.phone);
       if (e.link)  tail.push('🔗' + e.link);
-      if (tail.length) parts.push('   ' + tail.join('  '));
-      shown++;
-    }
+      if (tail.length) ln.push('   ' + tail.join('  '));
+      return ln.join('\n');
+    });
+    messages.push('━ ' + label + ' (' + list.length + ') ━\n\n' + blocks.join('\n\n'));
   });
-  if (capped) {
-    parts.push('', '…and ' + (un.length - shown) + ' more awaiting reply — full list in the Group Scans tab.');
-  }
+
+  // Footer message — replied summary + advisory note.
+  const foot = [];
   if (ans.length) {
-    parts.push('', '✅ Replied (' + ans.length + '): ' +
+    foot.push('✅ Replied (' + ans.length + '): ' +
       ans.map(function(e) { return e.group || e.name || e.phone; }).filter(String).join(', '));
+    foot.push('');
   }
-  parts.push('', '(Advice only — review the group and act. scan ' + scanId + ')');
-  return parts.join('\n');
+  foot.push('(Advice only — review the group and act. scan ' + scanId + ')');
+  messages.push(foot.join('\n'));
+
+  return messages;
 }
 
 // Return the most-recent scan's items (for the manual-scan panel to render).
