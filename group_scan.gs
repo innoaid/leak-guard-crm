@@ -160,6 +160,8 @@ function handleGroupScanIngest(body) {
   const rows = [];
   const enriched = [];
   const writes = [];   // #2 — backfill BLANK Group Name / Invite Link only (ref data; never phase/tags)
+  const needUrl = [], needSeen = {};   // group names of matched cards still MISSING an invite link
+                                       // → ChatHero fetches links only for these on the next scan
   items.forEach(function(it) {
     const phone = String(it.phone || '').trim();
     const rawGroup = String(it.group || '').trim();
@@ -179,6 +181,13 @@ function handleGroupScanIngest(body) {
     if (ld && GROUP_SCAN_WRITE_REF) {
       if (rawUrl   && li.colLink  > 0 && !ld.link)  { writes.push([ld.row, li.colLink,  rawUrl]);   ld.link  = rawUrl; }
       if (rawGroup && li.colGroup > 0 && !ld.group) { writes.push([ld.row, li.colGroup, rawGroup]); ld.group = rawGroup; }
+    }
+    // Still no invite link for this card (none stored, none sent this scan)? Ask
+    // ChatHero to fetch it next time. Only matched cards — a group not in the CRM
+    // has no row to store a link in, so requesting its URL would waste points.
+    if (ld && !ld.link) {
+      const gname = rawGroup || ld.group || '';
+      if (gname && !needSeen[gname]) { needSeen[gname] = 1; needUrl.push(gname); }
     }
     const e = {
       group: rawGroup || (ld && ld.group) || '',
@@ -216,6 +225,7 @@ function handleGroupScanIngest(body) {
     unanswered: enriched.filter(function(e) { return e.unanswered; }).length,
     matched: enriched.filter(function(e) { return e.known; }).length,
     refStored: refStored,
+    needUrl: needUrl,   // [] when we already have every matched group's link
     sent: tg.sent, errors: tg.errors
   });
 }
