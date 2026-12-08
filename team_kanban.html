@@ -329,6 +329,7 @@ body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--ink);font-s
     <span class="last-sync" id="whoami" style="margin-right:4px"></span>
     <button class="hdr-btn" id="btnManageStaff" title="Add / view staff logins" style="display:none">👥 Manage Staff</button>
     <button class="hdr-btn" id="btnPhaseScan" title="Stuck cards + follow-up compliance across phases" style="display:none">📋 Phase Scan</button>
+    <button class="hdr-btn" id="btnScanNow" title="Scan all SV/QT WhatsApp groups now (max 3×/day) — the advice digest goes to Telegram" style="display:none">🔎 Scan Groups</button>
     <button class="hdr-btn" id="btnSalesReport" title="Salesperson scoreboard + weekly meeting agenda" style="display:none">📊 Sales Report</button>
   <button class="hdr-btn" id="btnAdReport" title="Job cards per Ad ID by funnel phase" style="display:none">📈 Ad Report</button>
     <button class="hdr-btn" id="btnCallerReport" title="Caller calls + closing rate" style="display:none">📞 Caller Report</button>
@@ -4003,6 +4004,28 @@ async function runPhaseScan() {
   });
 }
 document.getElementById('btnPhaseScan').onclick = openPhaseScanModal;
+// Round 151 — trigger ChatHero's "scan now" via our Apps Script (token stays server-side).
+// wait=false → ChatHero scans async and the advice digest lands on Telegram; this just fires it.
+document.getElementById('btnScanNow').onclick = async function() {
+  const btn = this;
+  if (!confirm('Scan all SV/QT WhatsApp groups now?\n\nUses one of 3 daily scans. The advice digest arrives on Telegram in a few minutes.')) return;
+  const old = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ Scanning…';
+  try {
+    const r = await apiCall('groupScanNow', {});
+    if (r && r.status === 'ok') {
+      toast('Scan started — the advice digest will arrive on Telegram shortly.', 'success');
+    } else if (r && r.status === 'limit') {
+      toast('Daily scan-now limit reached (3/day). The 8am & 3pm scheduled scans still run.', 'warn');
+    } else {
+      toast('Scan trigger failed: ' + ((r && r.message) || 'unknown error'), 'error');
+    }
+  } catch (e) {
+    toast('Scan trigger failed: ' + (e.message || String(e)), 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = old;
+  }
+};
 document.getElementById('btnPhaseScanClose').onclick = closePhaseScanModal;
 document.getElementById('btnPhaseScanCloseFooter').onclick = closePhaseScanModal;
 document.getElementById('btnPhaseScanRefresh').onclick = runPhaseScan;
@@ -4724,6 +4747,9 @@ function applySession(sess) {
   // Round 85 — Phase Scan is admin-only.
   const psBtn = document.getElementById('btnPhaseScan');
   if (psBtn) psBtn.style.display = (sess.role === 'admin') ? '' : 'none';
+  // Round 151 — "Scan Groups now" (ChatHero WA group scan) is admin-only.
+  const sgBtn = document.getElementById('btnScanNow');
+  if (sgBtn) sgBtn.style.display = (sess.role === 'admin') ? '' : 'none';
   // Round 86 — Sales Report is admin-only.
   const srBtn = document.getElementById('btnSalesReport');
   if (srBtn) srBtn.style.display = (sess.role === 'admin') ? '' : 'none';

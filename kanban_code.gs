@@ -80,6 +80,7 @@ function doPost(e) {
       case 'tgAdvise':           return handleTgAdvise(body);          // #2 — WA job-group advisor → Telegram (advice only; telegram_ops.gs)
       case 'groupScanIngest':    return handleGroupScanIngest(body);   // #2b — ChatHero daily/manual 24h group scan → correlate + Telegram (advice only; group_scan.gs)
       case 'groupScanLatest':    return handleGroupScanLatest(body);   // #2b — manual-scan panel reads the latest stored scan (group_scan.gs)
+      case 'groupScanNow':       return handleGroupScanNow(body);      // #2b — trigger ChatHero scan-now server-side (token stays off the browser; group_scan.gs)
       case 'setGroupLink':       return handleSetGroupLink(body);      // ops P2 — manual set site WA group link (ops.gs)
       case 'jtpList':            return handleJtpList(body);           // Job Track Pro P1 — fulfillment job list (ops.gs)
       case 'jtpJob':             return handleJtpJob(body);            // Job Track Pro P1 — one job detail + capture/seed tasks (ops.gs)

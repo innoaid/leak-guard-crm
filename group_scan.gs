@@ -40,6 +40,13 @@
 
 const GROUP_SCANS_SHEET = 'Group Scans';
 
+// ChatHero "scan now" trigger (server-side ONLY). The URL is not secret, but the
+// token IS — it reuses Script Property GROUP_SCAN_TOKEN, so it must never be put
+// in a browser button. The kanban button calls our 'groupScanNow' action; this
+// relays to ChatHero. wait=false → ChatHero runs async and POSTs results back to
+// groupScanIngest (same as a scheduled scan). group:'all' is capped 3×/day (MYT).
+const GROUP_SCAN_NOW_URL = 'https://studio.chatshero.dev/api/workflows/webhooks/leak-guard-sv-qt-group-scan?workspace_id=c8f50a4b-abe0-4b72-ab22-18b0e946959e&wait=false';
+
 // #2 — backfill BLANK Group Name (AE) / Group Invite Link (AJ) cells from the
 // scan payload (reference data only; this NEVER changes status/tags/phase).
 // Set to false to make the scan purely read-only again.
@@ -328,6 +335,42 @@ function handleGroupScanLatest(body) {
     });
   }
   return jsonResponse({ status: 'ok', scanId: lastId, ingestedAt: ingestedAt, count: items.length, items: items });
+}
+
+// ---- "Scan now" — relay the kanban button to ChatHero's trigger (server-side) ----
+// body: { action:'groupScanNow', secret:'ABC', group?:'all'|'<exact group name>' }
+// The token lives only here (Script Property), never in the browser. ChatHero runs
+// the scan async (wait=false) and POSTs the result back to groupScanIngest, which
+// fires the Telegram digest — so this just reports that the scan was triggered.
+//   group 'all'  → scans every active group, capped 3×/day MYT (4th → status 'limit')
+//   group '<name>' → scans one group, does NOT count toward the daily cap
+function handleGroupScanNow(body) {
+  const tok = _grpScanToken_();
+  if (!tok) return jsonResponse({ status: 'error', message: 'GROUP_SCAN_TOKEN not set' });
+  const group = String((body && body.group) || 'all').trim() || 'all';
+  let resp, code, text;
+  try {
+    resp = UrlFetchApp.fetch(GROUP_SCAN_NOW_URL, {
+      method: 'post', contentType: 'application/json',
+      payload: JSON.stringify({ group: group, token: tok }),
+      muteHttpExceptions: true
+    });
+    code = resp.getResponseCode();
+    text = resp.getContentText() || '';
+  } catch (err) {
+    return jsonResponse({ status: 'error', message: 'trigger failed: ' + err });
+  }
+  let j = {};
+  try { j = JSON.parse(text); } catch (e) {}
+  // ChatHero signals the 3/day cap with status 'limit'.
+  if (String(j.status || '').toLowerCase() === 'limit' || code === 429) {
+    return jsonResponse({ status: 'limit', scope: group, message: 'Daily scan-now limit reached (3/day). Next scheduled scan still runs.' });
+  }
+  if (code >= 200 && code < 300) {
+    return jsonResponse({ status: 'ok', triggered: true, scope: group,
+      message: 'Scan started — results arrive on Telegram shortly.' });
+  }
+  return jsonResponse({ status: 'error', code: code, message: 'ChatHero returned ' + code + (text ? ': ' + text.slice(0, 200) : '') });
 }
 
 // ---- No-scan watchdog: alert once/day if a whole day passes with NO scan ----
