@@ -908,6 +908,54 @@ const REFRESH_MS = 60000;
 const collapsedCols = new Set();  // status names that are currently collapsed (mobile UX)
 const selectedPhones = new Set(); // phones of multi-select-checked cards (in-memory only)
 
+// ----------------------------------------------------------------
+// Confirmed-write reconciliation (fixes "card never moves" / snap-back)
+// ----------------------------------------------------------------
+// The board reads leads through Google's gviz endpoint, which lags the live
+// sheet by up to a few minutes. A status move writes to the sheet immediately
+// (and succeeds), but the next 60s auto-refresh can re-read a STALE gviz
+// snapshot and rebuild the board with the OLD status — reverting the card to
+// its old column, so it looks like the move "never happened".
+//
+// Fix: whenever a status change is CONFIRMED by the server, remember it here
+// keyed by phone digits. On every gviz parse we reconcile: if gviz still shows
+// the old status for a phone we just moved (and the write is < TTL old), we
+// override gviz with our confirmed status. Once gviz catches up (or TTL
+// passes), the entry is dropped. This is a read-side guard only — it never
+// writes, and it can mask a genuine external change for at most TTL.
+const pendingWrites = new Map();        // phoneKey -> {status, statusChangedAt, siNo?, ts}
+const PENDING_WRITE_TTL_MS = 180000;    // 3 min — covers worst-case gviz lag
+function _phoneKey(p) { return String(p == null ? '' : p).replace(/\D/g, ''); }
+function recordStatusWrite(phone, status, extra) {
+  const k = _phoneKey(phone);
+  if (!k) return;
+  pendingWrites.set(k, Object.assign({
+    status: String(status || '').trim(),
+    statusChangedAt: new Date().toISOString(),
+    ts: Date.now()
+  }, extra || {}));
+}
+function reconcilePendingWrites(leads) {
+  if (!pendingWrites.size) return;
+  const now = Date.now();
+  const seen = {};   // phoneKey -> true once we've applied to its first row
+  // Drop expired entries up front so TTL is honoured even if the phone has
+  // dropped out of the gviz snapshot entirely.
+  pendingWrites.forEach(function(pw, k) { if (now - pw.ts > PENDING_WRITE_TTL_MS) pendingWrites.delete(k); });
+  leads.forEach(function(l) {
+    const k = _phoneKey(l['Phone']);
+    const pw = pendingWrites.get(k);
+    if (!pw || seen[k]) return;          // only the FIRST row per phone (mirrors server's single-row write)
+    seen[k] = true;
+    const gvizStatus = String(l['Status'] || '').trim();
+    if (gvizStatus === pw.status) { pendingWrites.delete(k); return; } // gviz caught up — stop guarding
+    // gviz still stale → keep the confirmed move so the card stays put.
+    l['Status'] = pw.status;
+    if (pw.statusChangedAt) l['Status Changed At'] = pw.statusChangedAt;
+    if (pw.siNo != null && pw.siNo !== '') l['AutoCount SI No'] = pw.siNo;
+  });
+}
+
 function isMobile() { return window.innerWidth < 768; }
 
 function isVisitExpired(lead) {
@@ -966,6 +1014,10 @@ function parseGvizResponse(j) {
     });
     return obj;
   }).filter(l => l['Phone']); // skip empty rows
+
+  // Guard against a lagging gviz snapshot reverting a status move we just
+  // confirmed with the server (see pendingWrites note above).
+  reconcilePendingWrites(allLeads);
 }
 
 // ================================================================
@@ -975,6 +1027,12 @@ function parseGvizResponse(j) {
 function render() {
   document.getElementById('lastSync').textContent =
     'Updated ' + new Date().toLocaleTimeString('en-MY', {hour:'2-digit', minute:'2-digit'});
+
+  // Enforce confirmed status moves on every render — covers the case where a
+  // 60s auto-refresh raced a move in flight and rebuilt allLeads with new
+  // objects, orphaning the optimistic update (the card would otherwise appear
+  // to "never move"). Idempotent with the parse-time reconcile.
+  reconcilePendingWrites(allLeads);
 
   // Apply filters
   const search = (document.getElementById('searchInput').value || '').toLowerCase().trim();
@@ -1900,6 +1958,9 @@ async function actionBulkMoveStatus(newStatus) {
     if (data.status !== 'ok') throw new Error(data.message || 'unknown error');
     const miss = (data.missing && data.missing.length) ? (' (' + data.missing.length + ' not found)') : '';
     toast('Moved ' + data.updated + ' lead' + (data.updated > 1 ? 's' : '') + ' to ' + label + miss, 'success');
+    // Hold these confirmed moves against a lagging gviz read on the reload below.
+    const _missSet = new Set((data.missing || []).map(_phoneKey));
+    phones.forEach(function(p) { if (!_missSet.has(_phoneKey(p))) recordStatusWrite(p, newStatus); });
     actionClearSelection();
     await loadLeads();
   } catch (e) {
@@ -2489,6 +2550,7 @@ async function moveCardFromButton(phone, newStatus, currentStatus) {
       lead['Status Changed At'] = new Date().toISOString();
       if (newStatus === 'Pending Balance') lead['AutoCount SI No'] = r.siNo || '';
     }
+    recordStatusWrite(phone, newStatus, { siNo: (newStatus === 'Pending Balance') ? (r.siNo || '') : undefined });
     maybeResendWelcomeOnPsvEntry(lead, newStatus, currentStatus);
     render();
   } else {
@@ -2563,6 +2625,7 @@ async function handleDragAdd(evt) {
       lead['Status Changed At'] = new Date().toISOString();
       if (newStatus === 'Pending Balance') lead['AutoCount SI No'] = r.siNo || '';
     }
+    recordStatusWrite(phone, newStatus, { siNo: (newStatus === 'Pending Balance') ? (r.siNo || '') : undefined });
     maybeResendWelcomeOnPsvEntry(lead, newStatus, oldStatus);
   } else {
     evt.from.appendChild(card);
@@ -3829,6 +3892,7 @@ async function restoreLead(phone, newStatus) {
   if (r.status === 'ok') {
     toast('Restored to ' + newStatus, 'success');
     if (lead) { lead['Status'] = newStatus; lead['Status Changed At'] = new Date().toISOString(); }
+    recordStatusWrite(phone, newStatus);
     maybeResendWelcomeOnPsvEntry(lead, newStatus, prevStatus);
     render();
   } else {
@@ -3977,6 +4041,7 @@ async function runPhaseScan() {
       const r = await apiCall('updateStatus', { phone: phone, status: status, changedBy: 'Phase Scan' });
       if (r && r.status === 'ok') {
         const lead = findLead(phone); if (lead) lead['Status'] = status;
+        recordStatusWrite(phone, status);
         toast('Moved to ' + (STATUS_LABELS[status] || status), 'success');
         loadLeads(); runPhaseScan();
       } else { toast('Move failed: ' + ((r && r.message) || '?'), 'error'); sel.disabled = false; }

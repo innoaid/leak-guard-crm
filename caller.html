@@ -58,7 +58,13 @@ const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxjWM_kuuFvXhgP
 const SECRET = 'ABC';
 const CALLER = (new URLSearchParams(location.search).get('caller') || '').trim();
 // Phases an Accepted card may be moved to (mirror of ACCEPT_PHASES server-side).
-const ACCEPT_PHASES = ['Pending Downpayment','Pending I.Date','I.Date Confirmed','Job In Progress','Pending Balance','Job Complete','Receipt Sent','Completed'];
+// Order MUST match the server (kanban_code.gs ACCEPT_PHASES) and the kanban
+// column order: Pending I.Date is the first post-Quotation phase, so it is the
+// default here — an accepted card goes to "Pending Installation Date" unless the
+// caller explicitly picks a later phase. (Previously defaulted to Pending
+// Downpayment, which skipped the installation-date step and looked like the
+// card "never moved" to the Pending Installation Date column.)
+const ACCEPT_PHASES = ['Pending I.Date','I.Date Confirmed','Pending Downpayment','Job In Progress','Pending Balance','Job Complete','Receipt Sent','Completed'];
 
 function toast(msg, kind){
   const t = document.getElementById('toast');
