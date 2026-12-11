@@ -245,7 +245,7 @@ var resolvedGroup = GROUP;
 var ACTION = params.get('action') || 'new';
 // Round 107 — explicit team hint (e.g. express Johor leads have no group prefix yet,
 // so pass ?team=JB so availability + booking use the JB calendar/slots).
-var URL_TEAM = 'TOILET';   // this page is always the KL Toilet team
+var URL_TEAM = 'KL';   // round 147 — toilet merged into the main KL site-inspection calendar (was 'TOILET')
 var BY = (params.get('by') || '').trim();
 var OLD_DATE = params.get('oldDate') || '';
 var OLD_SLOT = parseInt(params.get('oldSlot')) || 0;

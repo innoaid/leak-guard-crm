@@ -207,12 +207,10 @@ async function submitExpress(){
     var data = await r.json();
     if (data && data.status === 'ok') {
       if (data.serviceable) {
-        // Round 146 — toilet-type problems (Toilet leaking / E-Gel injection) route
-        // to the dedicated KL Toilet team calendar; everything else uses the normal
-        // KL/JB routing. (Johor + toilet is non-serviceable server-side, so a Johor
-        // toilet lead never reaches here — no mis-routing to the KL toilet team.)
-        var isToilet = /toilet|e-?gel/i.test(problem);
-        var team = isToilet ? 'TOILET' : (data.team || 'KL');
+        // Round 147 — toilet bookings merged into the normal site-inspection flow:
+        // all serviceable leads (toilet included) use the normal KL/JB routing and
+        // the main site-inspection calendar — no separate toilet-team calendar.
+        var team = data.team || 'KL';
         window.location.href = '../appointment/?p=' + encodeURIComponent(data.phone || digits) +
           '&name=' + encodeURIComponent(name) + '&state=' + encodeURIComponent(state) +
           '&team=' + encodeURIComponent(team) +

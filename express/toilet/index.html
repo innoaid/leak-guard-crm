@@ -137,9 +137,9 @@ body{font-family:'DM Sans',sans-serif;background:var(--bg);color:var(--ink);min-
 <script>
 var WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbxjWM_kuuFvXhgPgoSEb4hycnIUHuxdOkYTfSWEhNPm7vrOYzZ6vFgQw-qA55Dv3mLB2Q/exec';
 var SHARED_SECRET = 'ABC';
-// Dedicated KL Toilet team — every booking from this page routes to the toilet
-// team's own calendar via &team=TOILET (regardless of the lead's KL/JB detection).
-var TEAM = 'TOILET';
+// Round 147 — toilet bookings merged into the normal site-inspection flow: this
+// page now books the main KL site-inspection calendar (was the toilet-team calendar).
+var TEAM = 'KL';
 // Staff/telemarketer link: express/toilet/?by=<name> records who booked.
 var BY = (new URLSearchParams(location.search).get('by') || '').trim();
 if (BY) { document.getElementById('staffName').textContent = BY; document.getElementById('staffBanner').style.display = 'block'; }
@@ -177,7 +177,7 @@ async function submitExpress(){
     var data = await r.json();
     if (data && data.status === 'ok') {
       if (data.serviceable) {
-        // Always route to the TOILET team calendar (this is the KL toilet campaign page).
+        // Round 147 — route to the main KL site-inspection calendar (merged; was TOILET).
         window.location.href = '/appointment/?p=' + encodeURIComponent(data.phone || digits) +
           '&name=' + encodeURIComponent(name) + '&state=' + encodeURIComponent(state) +
           '&team=' + encodeURIComponent(TEAM) +
